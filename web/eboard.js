@@ -68,10 +68,16 @@
 
   const playMoveCue = () => playTone([{ freq: 520, dur: 0.07, vol: 0.05 }]);
   const playHintCue = () => playTone([{ freq: 660, dur: 0.08 }, { freq: 880, offset: 0.09, dur: 0.1 }]);
+  // Three descending two-tone chimes across ~3.3s so an idle Bluetooth speaker
+  // has time to wake up on the first chime and still plays chimes 2 and 3 clearly.
   const playDisconnectCue = () =>
     playTone([
-      { freq: 440, dur: 0.14, type: "triangle", vol: 0.09 },
-      { freq: 310, offset: 0.16, dur: 0.22, type: "triangle", vol: 0.09 },
+      { freq: 440, offset: 0.0, dur: 0.16, type: "triangle", vol: 0.11 },
+      { freq: 310, offset: 0.18, dur: 0.24, type: "triangle", vol: 0.11 },
+      { freq: 440, offset: 1.4, dur: 0.16, type: "triangle", vol: 0.11 },
+      { freq: 310, offset: 1.58, dur: 0.24, type: "triangle", vol: 0.11 },
+      { freq: 440, offset: 2.8, dur: 0.16, type: "triangle", vol: 0.11 },
+      { freq: 310, offset: 2.98, dur: 0.32, type: "triangle", vol: 0.11 },
     ]);
 
   // --- Placement helpers ---
