@@ -236,7 +236,11 @@
               extensions: ["bin", "pgn"],
             });
             if (file) {
-              callHub("load_book", file);
+              if (file.toLowerCase().endsWith(".pgn")) {
+                callHub("load_pgn_book", file);
+              } else {
+                callHub("load_polyglot_book", file);
+              }
               setConfig({ book_dialog_folder: file.slice(0, file.lastIndexOf("/")) });
             }
           },
@@ -274,7 +278,7 @@
       items: () => [
         {
           label: "Switch saved engine…",
-          action: () => callHub("show_engine_chooser"),
+          action: () => callHub("show_fast_engine_chooser"),
         },
         {
           label: "Choose engine binary…",
@@ -381,8 +385,12 @@
         },
         { sep: true },
         {
-          label: "Show stderr / engine info",
-          action: () => callHub("show_stderr"),
+          label: "Show sent UCI options",
+          action: () => callHub("show_sent_options"),
+        },
+        {
+          label: "Show stderr / engine log",
+          action: () => callHub("show_error_log"),
         },
       ],
     },
@@ -404,10 +412,15 @@
         { label: "WDL", checked: Boolean(config.show_wdl), action: () => toggleConfig("show_wdl") },
         { sep: true },
         { heading: "Board Size" },
-        ...[480, 560, 640, 720, 800].map((sz) => ({
+        ...[416, 480, 512, 576, 640, 800, 960, 1120].map((sz) => ({
           label: `${sz} × ${sz}`,
           checked: config.board_size === sz,
-          action: () => callHub("change_board_size", sz),
+          action: () => {
+            callHub("set_board_size", sz);
+            if (typeof hub !== "undefined" && hub && typeof hub.save_config === "function") {
+              setTimeout(() => hub.save_config(), 80);
+            }
+          },
         })),
       ],
     },
@@ -514,7 +527,7 @@
   enginePill.type = "button";
   enginePill.className = "web-pill";
   enginePill.title = "Switch engine";
-  enginePill.onclick = () => callHub("show_engine_chooser");
+  enginePill.onclick = () => callHub("show_fast_engine_chooser");
   right.append(enginePill);
 
   function updateEngineStatusLabel() {
