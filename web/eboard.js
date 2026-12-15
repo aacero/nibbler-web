@@ -785,7 +785,12 @@
       // Software board advanced (engine reply, UI click, tree nav) ahead of physical board:
       // enter guided-sync mode (synced = false) so stale physical board NEVER triggers a takeback!
       state.synced = false;
-      state.guideSquares = getNodeGuideSquares(hub.tree.node);
+      const parent = hub.tree.node && hub.tree.node.parent;
+      const parentFen = parent && parent.board ? placementFromFen(parent.board.fen(true)) : null;
+      // Show single-move blue->green guide only when physical board is exactly 1 ply behind;
+      // when multiple moves behind (e.g. self-play or jumping into a PGN), show full amber mismatch LEDs.
+      state.guideSquares =
+        parentFen && state.lastPhysical === parentFen ? getNodeGuideSquares(hub.tree.node) : null;
     } else if (state.lastPhysical === fen) {
       state.synced = true;
       state.guideSquares = null;
