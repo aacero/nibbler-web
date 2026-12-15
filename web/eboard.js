@@ -214,6 +214,7 @@
       this.ledBatchSeq = 0;
       this.hbInterval = null;
       this.hbDeadline = null;
+      this.lastMessageAt = 0;
       this.onPlacement = null;
       this.onStatus = null;
       this.connectedUrl = "";
@@ -270,6 +271,7 @@
           clearTimeout(timer);
           settled = true;
           this.litLeds.clear();
+          this.lastMessageAt = Date.now();
           onStatus({ state: "connected", detail: `Evo (${parsed.host})` });
           this.startHeartbeat();
           // Clear stale LEDs then request initial FEN with 20ms pacing
@@ -282,6 +284,7 @@
         };
 
         ws.onmessage = (ev) => {
+          this.lastMessageAt = Date.now();
           this.clearHeartbeatDeadline();
           const text = typeof ev.data === "string" ? ev.data : "";
           const canonical = parseEvoPlacement(text, false);
@@ -327,6 +330,8 @@
       this.stopHeartbeat();
       this.hbInterval = setInterval(() => {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        // Only probe when idle so active play generates zero extra traffic
+        if (Date.now() - this.lastMessageAt < EVO_HEARTBEAT_INTERVAL_MS - 1500) return;
         const ws = this.ws;
         const probe = async () => {
           const ok = await this._paceAndSend(ws, "fen");
@@ -389,21 +394,35 @@
         if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.ledBatchSeq !== seq) return;
         const cmds = [];
         if (next.size === 0) {
-          if (this.litLeds.size > 0) cmds.push("led off");
+          // Always send "led off" so any stale hardware LEDs are guaranteed cleared
+          cmds.push("led off");
         } else {
-          let offCount = 0;
-          for (const idx of this.litLeds.keys()) {
-            if (!next.has(idx)) offCount++;
-          }
-          if (offCount > next.size + 4) {
-            cmds.push("led off");
-            for (const [idx, color] of next) cmds.push(`led ${idx} true ${color}`);
-          } else {
-            for (const idx of this.litLeds.keys()) {
-              if (!next.has(idx)) cmds.push(`led ${idx} false 0 0 0`);
-            }
+          // Check if target map is already identical to litLeds
+          let same = this.litLeds.size === next.size;
+          if (same) {
             for (const [idx, color] of next) {
-              if (this.litLeds.get(idx) !== color) cmds.push(`led ${idx} true ${color}`);
+              if (this.litLeds.get(idx) !== color) {
+                same = false;
+                break;
+              }
+            }
+          }
+          if (!same) {
+            let needsTurnOff = false;
+            for (const idx of this.litLeds.keys()) {
+              if (!next.has(idx)) {
+                needsTurnOff = true;
+                break;
+              }
+            }
+            // For guided moves or when clearing old squares, issue "led off" first so no stale LEDs linger
+            if (needsTurnOff || tone === "guide") {
+              cmds.push("led off");
+              for (const [idx, color] of next) cmds.push(`led ${idx} true ${color}`);
+            } else {
+              for (const [idx, color] of next) {
+                if (this.litLeds.get(idx) !== color) cmds.push(`led ${idx} true ${color}`);
+              }
             }
           }
         }
@@ -783,12 +802,12 @@
       return;
     }
 
-    checkKingLiftHint(physicalPlacement, expected, board.active);
-
     if (!state.synced) {
       refreshLeds();
       return;
     }
+
+    checkKingLiftHint(physicalPlacement, expected, board.active);
 
     if (state.debounceTimer) clearTimeout(state.debounceTimer);
     state.debounceTimer = setTimeout(() => {
@@ -1013,12 +1032,19 @@
 
     hwRow.append(usbBtn, bleBtn);
     if (state.status.state === "connected") {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "web-eboard-btn";
+      clearBtn.textContent = "Clear LEDs";
+      clearBtn.onclick = () => {
+        if (state.adapter) state.adapter.setLeds([], "guide");
+      };
       const discBtn = document.createElement("button");
       discBtn.type = "button";
       discBtn.className = "web-eboard-btn danger";
       discBtn.textContent = "Disconnect";
       discBtn.onclick = () => void disconnectAll();
-      hwRow.append(discBtn);
+      hwRow.append(clearBtn, discBtn);
     }
     popover.append(hwRow);
 
