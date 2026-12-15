@@ -430,9 +430,43 @@
       const stdoutEmitter = new LineEmitter();
       const stderrEmitter = new LineEmitter();
       const pendingLines = [];
+      let flushScheduled = false;
+      let flushInFlight = false;
       let stdinBuf = "";
       let killed = false;
       const eventHandlers = new Map();
+
+      async function drainOutbox() {
+        if (flushInFlight || killed || !engineId || pendingLines.length === 0) return;
+        flushInFlight = true;
+        try {
+          while (!killed && engineId && pendingLines.length > 0) {
+            const batch = pendingLines.splice(0, pendingLines.length);
+            await fetch("/api/engine/send", {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ id: engineId, lines: batch }),
+              credentials: "same-origin",
+            });
+          }
+        } catch (err) {
+          console.error("[nibbler-web] engine send error:", err);
+        } finally {
+          flushInFlight = false;
+          if (!killed && engineId && pendingLines.length > 0) {
+            scheduleFlush();
+          }
+        }
+      }
+
+      function scheduleFlush() {
+        if (flushScheduled || flushInFlight || killed || !engineId) return;
+        flushScheduled = true;
+        queueMicrotask(() => {
+          flushScheduled = false;
+          void drainOutbox();
+        });
+      }
 
       const proc = {
         stdout: stdoutEmitter,
@@ -446,11 +480,10 @@
             for (const rawLine of parts) {
               const line = rawLine.replace(/\r$/, "");
               if (!line) continue;
-              if (engineId) {
-                sendLineToServer(engineId, line);
-              } else {
-                pendingLines.push(line);
-              }
+              pendingLines.push(line);
+            }
+            if (engineId && pendingLines.length > 0) {
+              scheduleFlush();
             }
             return true;
           },
@@ -468,6 +501,7 @@
         kill() {
           if (killed) return;
           killed = true;
+          pendingLines.length = 0;
           if (engineId) {
             const id = engineId;
             activeEngines.delete(id);
@@ -501,17 +535,6 @@
         },
       };
 
-      function sendLineToServer(id, line) {
-        fetch("/api/engine/send", {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ id, line }),
-          credentials: "same-origin",
-        }).catch((err) => {
-          console.error("[nibbler-web] engine send error:", err);
-        });
-      }
-
       // Start engine synchronously enough to obtain engineId before initial UCI commands flood in,
       // while never blocking SSE event dispatch.
       try {
@@ -521,8 +544,8 @@
         });
         engineId = String(res.id);
         activeEngines.set(engineId, proc);
-        for (const l of pendingLines.splice(0)) {
-          sendLineToServer(engineId, l);
+        if (pendingLines.length > 0) {
+          scheduleFlush();
         }
       } catch (err) {
         setTimeout(() => proc._emit("error", err), 0);

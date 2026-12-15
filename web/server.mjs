@@ -537,6 +537,15 @@ export function createNibblerWebServer(cfg) {
 
       if (pathname === "/api/engine/send" && method === "POST") {
         const body = await readJsonBody(req);
+        if (Array.isArray(body.lines)) {
+          for (const line of body.lines) {
+            if (typeof line !== "string") {
+              throw new PathError("BAD_ARG", "Invalid line in lines[]");
+            }
+            engineMgr.send(body.id, line);
+          }
+          return sendJson(res, 200, { ok: true, count: body.lines.length });
+        }
         if (typeof body.line !== "string") {
           throw new PathError("BAD_ARG", "Missing line");
         }
