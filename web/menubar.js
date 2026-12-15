@@ -40,6 +40,69 @@
     return base.replace(/-linux-x86-64-universal$/, "");
   }
 
+  async function openPgnDialog() {
+    const file = await showFileModal({
+      mode: "open",
+      title: "Open PGN",
+      defaultPath: config.pgn_dialog_folder || boot.dirs.docsDir,
+      extensions: ["pgn"],
+    });
+    if (file) {
+      callHub("open", file);
+      setConfig({ pgn_dialog_folder: file.slice(0, file.lastIndexOf("/")) });
+    }
+  }
+
+  async function savePgnDialog() {
+    const file = await showFileModal({
+      mode: "save",
+      title: "Save PGN (on server)",
+      defaultPath: config.pgn_dialog_folder || boot.dirs.docsDir,
+      defaultName: "game.pgn",
+      defaultExt: "pgn",
+    });
+    if (file) {
+      callHub("save", file);
+      showToast(`Saved ${file.split("/").pop()}`, "success");
+    }
+  }
+
+  async function pasteFromClipboardOrPrompt() {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          callHub("load_fen_or_pgn_from_string", text);
+          return;
+        }
+      } catch {
+        // Fall through to manual paste modal (Ctrl+V works directly inside it)
+      }
+    }
+    const text = await showPromptModal({
+      title: "Paste FEN or PGN",
+      message: "Press Ctrl+V below to paste your FEN or PGN:",
+      placeholder: "rnbqkbnr/pppppppp/8/8/... or 1. e4 e5 ...",
+    });
+    if (text && text.trim()) callHub("load_fen_or_pgn_from_string", text);
+  }
+
+  function downloadPgnToDevice() {
+    if (typeof hub === "undefined" || !hub || !hub.tree || !hub.tree.node) return;
+    if (typeof make_pgn_string !== "function") return;
+    const pgn = make_pgn_string(hub.tree.node);
+    const blob = new Blob([pgn], { type: "application/x-chess-pgn;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "nibbler-game.pgn";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("Downloaded nibbler-game.pgn", "success");
+  }
+
   const MENUS = [
     {
       label: "File",
@@ -53,52 +116,21 @@
         {
           label: "Open PGN…",
           kbd: "Ctrl+O",
-          action: async () => {
-            const file = await showFileModal({
-              mode: "open",
-              title: "Open PGN",
-              defaultPath: config.pgn_dialog_folder || boot.dirs.docsDir,
-              extensions: ["pgn"],
-            });
-            if (file) {
-              callHub("open", file);
-              setConfig({ pgn_dialog_folder: file.slice(0, file.lastIndexOf("/")) });
-            }
-          },
+          action: openPgnDialog,
         },
         {
           label: "Load FEN / PGN from clipboard",
           kbd: "Ctrl+V",
-          action: async () => {
-            try {
-              const text = await navigator.clipboard.readText();
-              if (text) callHub("load_fen_or_pgn_from_string", text);
-            } catch {
-              const text = await showPromptModal({
-                title: "Paste FEN or PGN",
-                message: "Browser blocked clipboard read — paste FEN or PGN below:",
-                placeholder: "rnbqkbnr/pppppppp/8/8/...",
-              });
-              if (text) callHub("load_fen_or_pgn_from_string", text);
-            }
-          },
+          action: pasteFromClipboardOrPrompt,
         },
         {
           label: "Save this game…",
           kbd: "Ctrl+S",
-          action: async () => {
-            const file = await showFileModal({
-              mode: "save",
-              title: "Save PGN",
-              defaultPath: config.pgn_dialog_folder || boot.dirs.docsDir,
-              defaultName: "game.pgn",
-              defaultExt: "pgn",
-            });
-            if (file) {
-              callHub("save", file);
-              showToast(`Saved ${file.split("/").pop()}`, "success");
-            }
-          },
+          action: savePgnDialog,
+        },
+        {
+          label: "Download PGN to this device",
+          action: downloadPgnToDevice,
         },
         {
           label: "Copy PGN to clipboard",
@@ -595,6 +627,80 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
       e.preventDefault();
       callHub("new_game");
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      void openPgnDialog();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void savePgnDialog();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      void pasteFromClipboardOrPrompt();
     }
   });
+
+  // Preserve current game & move position across browser reloads (Ctrl+R) via sessionStorage
+  const SESSION_GAME_KEY = "nibbler-web:session-game";
+  window.addEventListener("beforeunload", () => {
+    try {
+      if (typeof hub === "undefined" || !hub || !hub.tree || !hub.tree.node) return;
+      if (typeof make_pgn_string !== "function") return;
+      const root = hub.tree.node.get_root();
+      const hasMoves = root.children && root.children.length > 0;
+      const startFen = root.board.fen(true);
+      const isStandardStart =
+        startFen === "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+      if (!hasMoves && isStandardStart) {
+        sessionStorage.removeItem(SESSION_GAME_KEY);
+        return;
+      }
+      const payload = {
+        pgn: make_pgn_string(hub.tree.node),
+        history: hub.tree.node.history(),
+      };
+      sessionStorage.setItem(SESSION_GAME_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  });
+
+  // Restore saved game after hub finishes booting
+  try {
+    const rawSaved = sessionStorage.getItem(SESSION_GAME_KEY);
+    if (rawSaved) {
+      sessionStorage.removeItem(SESSION_GAME_KEY);
+      const saved = JSON.parse(rawSaved);
+      if (saved && typeof saved.pgn === "string" && saved.pgn.trim()) {
+        const restoreTimer = setInterval(() => {
+          if (typeof hub === "undefined" || !hub || !hub.tree || typeof hub.load_fen_or_pgn_from_string !== "function") {
+            return;
+          }
+          clearInterval(restoreTimer);
+          hub.load_fen_or_pgn_from_string(saved.pgn);
+          if (Array.isArray(saved.history) && saved.history.length > 0) {
+            let tries = 0;
+            const seekTimer = setInterval(() => {
+              tries++;
+              const root = hub.tree.node && hub.tree.node.get_root();
+              if (root && root.children && root.children.length > 0) {
+                clearInterval(seekTimer);
+                hub.goto_root();
+                for (const mv of saved.history) {
+                  const child = (hub.tree.node.children || []).find((c) => c.move === mv);
+                  if (!child) break;
+                  hub.tree.set_node(child);
+                }
+                hub.position_changed();
+              } else if (tries >= 40) {
+                clearInterval(seekTimer);
+              }
+            }, 50);
+          }
+        }, 120);
+        setTimeout(() => clearInterval(restoreTimer), 5000);
+      }
+    }
+  } catch {
+    // ignore
+  }
 })();
