@@ -1,0 +1,320 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { SecurityGuard, generateSessionToken } from "./security.mjs";
+import { PathGuard, PathError } from "./path_guard.mjs";
+import { createNibblerWebServer } from "./server.mjs";
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function check(guard, method, rawUrl, headers = {}) {
+  const u = new URL(rawUrl, "http://127.0.0.1:8784");
+  return guard.checkRequest(method, u.pathname, u.searchParams, headers);
+}
+
+test("SecurityGuard blocks DNS rebinding Host and cross-site Origin", () => {
+  const token = generateSessionToken();
+  const guard = new SecurityGuard({
+    host: "127.0.0.1",
+    allowedHosts: ["palatka.tail39fd85.ts.net:8784"],
+    allowedOrigins: ["https://palatka.tail39fd85.ts.net:8784"],
+    authToken: token,
+  });
+
+  // Allowed loopback & tailnet hosts
+  assert.equal(check(guard, "GET", "/", { host: "127.0.0.1:8784" }).ok, true);
+  assert.equal(check(guard, "GET", "/", { host: "palatka.tail39fd85.ts.net:8784" }).ok, true);
+
+  // Evil DNS rebinding host blocked
+  const badHost = check(guard, "GET", "/", { host: "evil.example.com:8784" });
+  assert.equal(badHost.ok, false);
+  assert.equal(badHost.status, 403);
+
+  // Unauthenticated /api/health allowed even without token
+  assert.equal(check(guard, "GET", "/api/health", { host: "127.0.0.1:8784" }).ok, true);
+
+  // API requires token
+  const noTok = check(guard, "GET", "/api/meta", { host: "127.0.0.1:8784" });
+  assert.equal(noTok.ok, false);
+  assert.equal(noTok.status, 403);
+
+  assert.equal(
+    check(guard, "GET", "/api/meta", {
+      host: "127.0.0.1:8784",
+      "x-session-token": token,
+    }).ok,
+    true,
+  );
+
+  // Query token only allowed for /api/events and /api/asset
+  assert.equal(
+    check(guard, "GET", `/api/events?token=${token}`, { host: "127.0.0.1:8784" }).ok,
+    true,
+  );
+  assert.equal(
+    check(guard, "GET", `/api/asset?path=/x&token=${token}`, { host: "127.0.0.1:8784" }).ok,
+    true,
+  );
+  assert.equal(
+    check(guard, "GET", `/api/meta?token=${token}`, { host: "127.0.0.1:8784" }).ok,
+    false,
+  );
+
+  // Cross-site Origin rejected
+  const badOrigin = check(guard, "POST", "/api/engine/start", {
+    host: "127.0.0.1:8784",
+    origin: "https://evil.example.com",
+    "x-session-token": token,
+  });
+  assert.equal(badOrigin.ok, false);
+  assert.equal(badOrigin.status, 403);
+
+  // Allowed tailnet Origin accepted
+  assert.equal(
+    check(guard, "POST", "/api/engine/start", {
+      host: "palatka.tail39fd85.ts.net:8784",
+      origin: "https://palatka.tail39fd85.ts.net:8784",
+      "x-session-token": token,
+    }).ok,
+    true,
+  );
+
+  // Fetch Metadata cross-site subresource blocked, top-level navigation allowed
+  assert.equal(
+    check(guard, "GET", "/api/meta", {
+      host: "127.0.0.1:8784",
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "cors",
+      "x-session-token": token,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    check(guard, "GET", "/", {
+      host: "127.0.0.1:8784",
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    }).ok,
+    true,
+  );
+});
+
+test("PathGuard enforces sandbox roots, blocks traversal & symlink escapes, and respects readOnly", () => {
+  const root = makeTempDir("nibbler-pg-");
+  const dataDir = path.join(root, "data");
+  const docsDir = path.join(root, "docs");
+  const engineDir = path.join(root, "engines");
+  const appSrcDir = path.join(root, "app");
+  const outsideDir = path.join(root, "outside");
+  for (const d of [dataDir, docsDir, engineDir, appSrcDir, outsideDir]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  const secretFile = path.join(outsideDir, "secret.txt");
+  fs.writeFileSync(secretFile, "top-secret");
+  const escapeLink = path.join(docsDir, "escape.txt");
+  fs.symlinkSync(secretFile, escapeLink);
+
+  const fakeEngine = path.join(engineDir, "fake-uci");
+  fs.writeFileSync(fakeEngine, "#!/bin/sh\necho uciok\n");
+  fs.chmodSync(fakeEngine, 0o755);
+
+  const pg = new PathGuard({ dataDir, docsDir, appSrcDir, engineDirs: [engineDir] });
+
+  // Inside dataDir / docsDir allowed
+  const cfgPath = pg.validateWrite(path.join(dataDir, "config.json"));
+  assert.equal(cfgPath, path.join(fs.realpathSync(dataDir), "config.json"));
+
+  // Traversal outside rejected
+  assert.throws(() => pg.validateRead(path.join(docsDir, "..", "outside", "secret.txt")), PathError);
+  // Symlink escape rejected
+  assert.throws(() => pg.validateRead(escapeLink), PathError);
+  // Write to appSrcDir or engineDir rejected
+  assert.throws(() => pg.validateWrite(path.join(appSrcDir, "evil.js")), PathError);
+  assert.throws(() => pg.validateWrite(path.join(engineDir, "evil")), PathError);
+
+  // Engine validation allows executable in engineDir, rejects outside
+  assert.equal(pg.validateEngine(fakeEngine), fs.realpathSync(fakeEngine));
+  assert.throws(() => pg.validateEngine("/bin/sh"), PathError);
+
+  // Read-only mode blocks writes
+  const ro = new PathGuard({ dataDir, docsDir, appSrcDir, readOnly: true });
+  assert.throws(() => ro.validateWrite(path.join(dataDir, "config.json")), PathError);
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("createNibblerWebServer serves HTML, modules bundle, FS API, and live UCI engine", async () => {
+  const root = makeTempDir("nibbler-srv-");
+  const dataDir = path.join(root, "data");
+  const docsDir = path.join(root, "docs");
+  const stockfishPath = path.join(os.homedir(), ".local", "bin", "stockfish");
+  const hasStockfish = fs.existsSync(stockfishPath);
+  const engineDirs = hasStockfish ? [path.dirname(fs.realpathSync(stockfishPath))] : [];
+
+  const srv = createNibblerWebServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir,
+    docsDir,
+    engineDirs,
+    allowedHosts: [],
+    allowedOrigins: [],
+    readOnly: false,
+  });
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const addr = srv.server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Health check (no token)
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.status, "ok");
+
+    // 2. Index HTML injects token, bootstrap JSON, web assets, CSP
+    const indexRes = await fetch(`${baseUrl}/`);
+    assert.equal(indexRes.status, 200);
+    const html = await indexRes.text();
+    assert.match(html, /<meta name="nibbler-web-token" content="[0-9a-f]{64}">/);
+    assert.match(html, /<script id="nibbler-bootstrap" type="application\/json">/);
+    assert.match(html, /\/web\/shim\.js/);
+    assert.match(html, /\/web\/menubar\.js/);
+    assert.match(html, /\/web\/eboard\.js/);
+    assert.equal(indexRes.headers.get("x-frame-options"), "DENY");
+    assert.equal(indexRes.headers.get("x-content-type-options"), "nosniff");
+
+    // 3. Modules bundle serves clean JS
+    const bundleRes = await fetch(`${baseUrl}/web/modules_bundle.js`);
+    assert.equal(bundleRes.status, 200);
+    const bundleText = await bundleRes.text();
+    assert.match(bundleText, /window\.__NIBBLER_MODULES__/);
+    assert.match(bundleText, /config_io/);
+
+    const authHeaders = {
+      "X-Session-Token": srv.authToken,
+      "Content-Type": "application/json",
+    };
+
+    // 4. FS write -> read -> stat -> readdir + sandbox escape rejection
+    const testFile = path.join(docsDir, "sample.pgn");
+    const writeRes = await fetch(`${baseUrl}/api/fs/write?path=${encodeURIComponent(testFile)}`, {
+      method: "POST",
+      headers: { "X-Session-Token": srv.authToken },
+      body: '[Event "Test"]\n\n1. e4 e5 *\n',
+    });
+    assert.equal(writeRes.status, 200);
+
+    const readRes = await fetch(`${baseUrl}/api/fs/read?path=${encodeURIComponent(testFile)}`, {
+      headers: { "X-Session-Token": srv.authToken },
+    });
+    assert.equal(readRes.status, 200);
+    const readText = await readRes.text();
+    assert.match(readText, /1\. e4 e5/);
+
+    const escapeRes = await fetch(`${baseUrl}/api/fs/read?path=${encodeURIComponent("/etc/passwd")}`, {
+      headers: { "X-Session-Token": srv.authToken },
+    });
+    assert.equal(escapeRes.status, 403);
+
+    // 5. Real UCI engine test with Stockfish (if installed)
+    if (hasStockfish) {
+      const ac = new AbortController();
+      const sseRes = await fetch(`${baseUrl}/api/events?token=${encodeURIComponent(srv.authToken)}`, {
+        signal: ac.signal,
+      });
+      assert.equal(sseRes.status, 200);
+
+      const reader = sseRes.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuf = "";
+      let resolveUciOk;
+      let resolveBestMove;
+      const uciOkPromise = new Promise((r) => { resolveUciOk = r; });
+      const bestMovePromise = new Promise((r) => { resolveBestMove = r; });
+
+      const readLoop = (async () => {
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuf += decoder.decode(value, { stream: true });
+            const blocks = sseBuf.split("\n\n");
+            sseBuf = blocks.pop() || "";
+            for (const block of blocks) {
+              const eventMatch = block.match(/^event:\s*(.+)$/m);
+              const dataMatch = block.match(/^data:\s*(.+)$/m);
+              if (!eventMatch || !dataMatch) continue;
+              if (eventMatch[1].trim() === "engine-stdout") {
+                const payload = JSON.parse(dataMatch[1]);
+                if (payload.line === "uciok") resolveUciOk();
+                if (payload.line.startsWith("bestmove ")) resolveBestMove(payload.line);
+              }
+            }
+          }
+        } catch {
+          // Aborted on teardown
+        }
+      })();
+
+      const startRes = await fetch(`${baseUrl}/api/engine/start`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ path: fs.realpathSync(stockfishPath), args: [] }),
+      });
+      assert.equal(startRes.status, 200);
+      const started = await startRes.json();
+      assert.ok(started.id);
+      assert.ok(started.pid > 0);
+
+      await fetch(`${baseUrl}/api/engine/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ id: started.id, line: "uci" }),
+      });
+      await Promise.race([
+        uciOkPromise,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out waiting for uciok")), 5000)),
+      ]);
+
+      await fetch(`${baseUrl}/api/engine/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ id: started.id, line: "position startpos" }),
+      });
+      await fetch(`${baseUrl}/api/engine/send`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ id: started.id, line: "go depth 8" }),
+      });
+
+      const bestMove = await Promise.race([
+        bestMovePromise,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out waiting for bestmove")), 8000)),
+      ]);
+      assert.match(bestMove, /^bestmove [a-h][1-8][a-h][1-8]/);
+
+      const stopRes = await fetch(`${baseUrl}/api/engine/stop`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ id: started.id }),
+      });
+      assert.equal(stopRes.status, 200);
+
+      ac.abort();
+      await readLoop;
+    }
+  } finally {
+    srv.shutdown();
+    srv.server.closeAllConnections();
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
