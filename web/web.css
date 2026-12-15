@@ -345,3 +345,19 @@ body {
 .web-toast.warning {
   border-left-color: var(--web-yellow);
 }
+
+/* On-screen E-Board mismatch & guided-move square rings (matching scid-web / en-croissant-web) */
+#boardfriends td.web-eb-mismatch {
+  box-shadow: inset 0 0 0 4px rgba(255, 115, 0, 0.88);
+  border-radius: 50%;
+}
+
+#boardfriends td.web-eb-from {
+  box-shadow: inset 0 0 0 4px rgba(0, 155, 255, 0.9);
+  border-radius: 50%;
+}
+
+#boardfriends td.web-eb-to {
+  box-shadow: inset 0 0 0 4px rgba(0, 215, 85, 0.92);
+  border-radius: 50%;
+}

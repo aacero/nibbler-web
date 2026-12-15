@@ -408,18 +408,20 @@
             }
           }
           if (!same) {
-            let needsTurnOff = false;
+            let offCount = 0;
             for (const idx of this.litLeds.keys()) {
-              if (!next.has(idx)) {
-                needsTurnOff = true;
-                break;
-              }
+              if (!next.has(idx)) offCount++;
             }
-            // For guided moves or when clearing old squares, issue "led off" first so no stale LEDs linger
-            if (needsTurnOff || tone === "guide") {
+            // For guided moves or large clears, send "led off" first so stale LEDs never linger.
+            // For mismatch updates (e.g. returning pieces to startpos), only turn off fixed squares
+            // individually so remaining amber LEDs never flicker!
+            if (tone === "guide" || offCount > next.size + 4) {
               cmds.push("led off");
               for (const [idx, color] of next) cmds.push(`led ${idx} true ${color}`);
             } else {
+              for (const idx of this.litLeds.keys()) {
+                if (!next.has(idx)) cmds.push(`led ${idx} false 0 0 0`);
+              }
               for (const [idx, color] of next) {
                 if (this.litLeds.get(idx) !== color) cmds.push(`led ${idx} true ${color}`);
               }
@@ -662,10 +664,35 @@
     return null;
   }
 
+  let highlightedBoardTds = [];
+  function setBoardOverlayHighlights(squares, tone) {
+    for (const td of highlightedBoardTds) {
+      td.classList.remove("web-eb-mismatch", "web-eb-from", "web-eb-to");
+    }
+    highlightedBoardTds = [];
+    if (!squares || squares.length === 0) return;
+    for (let i = 0; i < squares.length; i++) {
+      const td = document.getElementById(`overlay_${squares[i]}`);
+      if (!td) continue;
+      const cls =
+        tone === "guide"
+          ? squares.length === 2 && i === 0
+            ? "web-eb-from"
+            : "web-eb-to"
+          : "web-eb-mismatch";
+      td.classList.add(cls);
+      highlightedBoardTds.push(td);
+    }
+  }
+
   function refreshLeds() {
-    if (!state.adapter || state.status.state !== "connected") return;
+    if (!state.adapter || state.status.state !== "connected") {
+      setBoardOverlayHighlights([], "guide");
+      return;
+    }
     if (state.hintSquares && state.hintSquares.length > 0) {
       state.adapter.setLeds(state.hintSquares, "guide");
+      setBoardOverlayHighlights(state.hintSquares, "guide");
       return;
     }
     const board = getHubBoard();
@@ -675,14 +702,17 @@
       state.synced = true;
       state.guideSquares = null;
       state.adapter.setLeds([], "guide");
+      setBoardOverlayHighlights([], "guide");
       updatePill();
       return;
     }
     if (state.guideSquares && state.guideSquares.length > 0) {
       state.adapter.setLeds(state.guideSquares, "guide");
+      setBoardOverlayHighlights(state.guideSquares, "guide");
     } else {
       const diffs = diffSquares(state.lastPhysical, expected);
       state.adapter.setLeds(diffs, "mismatch");
+      setBoardOverlayHighlights(diffs, "mismatch");
     }
     updatePill();
   }
@@ -875,15 +905,19 @@
     const st = state.status;
     pill.className = "web-pill";
     if (st.state === "connected") {
-      if (state.synced) {
+      const board = getHubBoard();
+      const expected = board ? placementFromFen(board.fen(true)) : "";
+      const inSync = Boolean(state.synced && state.lastPhysical && expected && state.lastPhysical === expected);
+      if (inSync) {
         pill.classList.add("connected");
         pill.innerHTML = `<span class="dot"></span><span>${st.detail || "E-Board"}</span>`;
       } else if (state.guideSquares && state.guideSquares.length === 2) {
         pill.classList.add("warning");
         pill.innerHTML = `<span class="dot"></span><span>Move ${state.guideSquares[0]}→${state.guideSquares[1]}</span>`;
       } else {
+        const diffs = state.lastPhysical && expected ? diffSquares(state.lastPhysical, expected).length : 0;
         pill.classList.add("warning");
-        pill.innerHTML = `<span class="dot"></span><span>Sync board…</span>`;
+        pill.innerHTML = `<span class="dot"></span><span>${diffs > 0 ? `Sync board (${diffs})` : "Sync board…"}</span>`;
       }
     } else if (st.state === "connecting") {
       pill.classList.add("warning");
@@ -903,6 +937,7 @@
       state.lastPhysical = null;
       state.guideSquares = null;
       clearKingHint();
+      setBoardOverlayHighlights([], "guide");
       if (next.unexpected) {
         playDisconnectCue();
         showToast(next.detail || "E-Board disconnected", "error");
