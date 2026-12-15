@@ -344,8 +344,23 @@
           if (!ok) return;
           this.clearHeartbeatDeadline();
           this.hbDeadline = setTimeout(() => {
-            if (this.ws === ws) {
-              try { ws.close(); } catch {}
+            this.hbDeadline = null;
+            if (this.ws !== ws) return;
+            // Half-open socket: detach immediately rather than waiting on TCP close ACK
+            this.stopHeartbeat();
+            this.ws = null;
+            this.litLeds.clear();
+            this.lastRawCanonical = null;
+            try {
+              ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+              ws.close();
+            } catch {}
+            if (!this.intentionalClose && this.onStatus) {
+              this.onStatus({
+                state: "disconnected",
+                unexpected: true,
+                detail: "Chessnut Evo stopped responding (asleep or network lost)",
+              });
             }
           }, EVO_HEARTBEAT_TIMEOUT_MS);
         };
