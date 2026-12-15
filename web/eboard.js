@@ -29,6 +29,8 @@
 
   const STORAGE_EVO_URL = "nibbler-web:evo-url";
   const STORAGE_ORIENT = "nibbler-web:eboard-orientation";
+  const STORAGE_SOUND = "nibbler-web:eboard-sound";
+  const STORAGE_DISC_SOUND = "nibbler-web:eboard-disconnect-sound";
   const SESSION_EVO_AUTO = "nibbler-web:evo-session-url";
 
   // --- Audio cues (WebAudio, zero asset dependencies) ---
@@ -649,6 +651,8 @@
     adapter: null,
     status: { state: "disconnected", detail: "Not connected" },
     orientation: localStorage.getItem(STORAGE_ORIENT) || "auto", // "white" | "black" | "auto"
+    soundEnabled: localStorage.getItem(STORAGE_SOUND) !== "false",
+    disconnectSoundEnabled: localStorage.getItem(STORAGE_DISC_SOUND) !== "false",
     evoUrl:
       localStorage.getItem(STORAGE_EVO_URL) ||
       (window.location.hostname.includes("palatka")
@@ -772,7 +776,7 @@
           const best = getHubTopEngineMove();
           if (best && best.length >= 4) {
             state.hintSquares = [best.slice(0, 2), best.slice(2, 4)];
-            playHintCue();
+            if (state.soundEnabled) playHintCue();
             refreshLeds();
           }
         }, 1000);
@@ -886,7 +890,7 @@
           // Set lastKnownFen BEFORE hub.move() so any synchronous follow-up (book move) is detected
           state.lastKnownFen = state.lastPhysical;
           hub.move(uci);
-          playMoveCue();
+          if (state.soundEnabled) playMoveCue();
           onSoftwarePositionChanged();
           refreshLeds();
           return;
@@ -967,7 +971,9 @@
       clearKingHint();
       setBoardOverlayHighlights([], "guide");
       if (next.unexpected) {
-        playDisconnectCue();
+        if (state.soundEnabled && state.disconnectSoundEnabled) {
+          playDisconnectCue();
+        }
         showToast(next.detail || "E-Board disconnected", "error");
       }
     }
@@ -1139,6 +1145,44 @@
     }
     orientRow.append(orientLbl, seg);
     popover.append(orientRow);
+
+    // Audio toggles (persisted in localStorage)
+    const audioRow = document.createElement("div");
+    audioRow.className = "web-eboard-row";
+    audioRow.style.flexWrap = "wrap";
+    audioRow.style.gap = "10px";
+
+    const makeToggle = (labelText, checked, disabled, onChange) => {
+      const lbl = document.createElement("label");
+      lbl.style.display = "inline-flex";
+      lbl.style.alignItems = "center";
+      lbl.style.gap = "5px";
+      lbl.style.fontSize = "12px";
+      lbl.style.color = disabled ? "var(--web-muted)" : "var(--web-text)";
+      lbl.style.opacity = disabled ? "0.55" : "1";
+      lbl.style.cursor = disabled ? "not-allowed" : "pointer";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = checked;
+      cb.disabled = disabled;
+      cb.onchange = () => onChange(cb.checked);
+      lbl.append(cb, document.createTextNode(labelText));
+      return lbl;
+    };
+
+    audioRow.append(
+      makeToggle("Audio cues", state.soundEnabled, false, (val) => {
+        state.soundEnabled = val;
+        localStorage.setItem(STORAGE_SOUND, String(val));
+        renderPopover();
+      }),
+      makeToggle("Disconnect alert sound", state.disconnectSoundEnabled, !state.soundEnabled, (val) => {
+        state.disconnectSoundEnabled = val;
+        localStorage.setItem(STORAGE_DISC_SOUND, String(val));
+        renderPopover();
+      }),
+    );
+    popover.append(audioRow);
 
     const tip = document.createElement("div");
     tip.className = "web-eboard-status";
