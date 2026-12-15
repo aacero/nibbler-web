@@ -103,6 +103,36 @@
     showToast("Downloaded nibbler-game.pgn", "success");
   }
 
+  function callHubAndSave(fn, ...args) {
+    callHub(fn, ...args);
+    if (typeof hub !== "undefined" && hub && typeof hub.save_config === "function") {
+      setTimeout(() => hub.save_config(), 80);
+    }
+  }
+
+  // Post-hook hub.change_background so custom local image paths load via /api/asset
+  function patchBackgroundLoader() {
+    if (typeof hub === "undefined" || !hub || hub.__webBgPatched) return;
+    hub.__webBgPatched = true;
+    const orig = hub.change_background.bind(hub);
+    const applyWebBg = (file) => {
+      if (file && typeof file === "string") {
+        const meta = document.querySelector('meta[name="nibbler-web-token"]');
+        const tok = meta ? meta.getAttribute("content") || "" : "";
+        const url = `/api/asset?path=${encodeURIComponent(file)}${tok ? `&token=${encodeURIComponent(tok)}` : ""}`;
+        boardsquares.style["background-image"] = `url("${url}")`;
+      }
+    };
+    hub.change_background = function (file, config_save = true) {
+      orig(file, config_save);
+      if (file && typeof file === "string") applyWebBg(file);
+    };
+    if (typeof config !== "undefined" && config.override_board) {
+      applyWebBg(config.override_board);
+    }
+  }
+  setTimeout(patchBackgroundLoader, 50);
+
   const MENUS = [
     {
       label: "File",
@@ -206,103 +236,126 @@
         { sep: true },
         { label: "Forget analysis", action: () => callHub("forget_analysis") },
         { label: "Clear focus / searchmoves", action: () => callHub("clear_searchmoves") },
+      ],
+    },
+    {
+      label: "Display",
+      items: () => [
+        { label: "Flip board", kbd: "F", checked: Boolean(config.flip), action: () => callHub("toggle", "flip") },
+        { label: "Arrows", checked: Boolean(config.arrows_enabled), action: () => toggleConfig("arrows_enabled") },
+        { label: "Piece-click spotlight", checked: Boolean(config.click_spotlight), action: () => callHubAndSave("toggle", "click_spotlight") },
+        { label: "Next move arrow", checked: Boolean(config.next_move_arrow), action: () => toggleConfig("next_move_arrow") },
         { sep: true },
-        { heading: "Online Explorer" },
+        { label: "Book frequency arrows", checked: Boolean(config.book_explorer), action: () => callHub("toggle", "book_explorer") },
+        { label: "Lichess frequency arrows", kbd: "Ctrl+E", checked: Boolean(config.lichess_explorer), action: () => callHub("toggle", "lichess_explorer") },
+        { sep: true },
+        { label: "Draw PV on mouseover", kbd: "Ctrl+D", checked: Boolean(config.hover_draw), action: () => toggleConfig("hover_draw") },
+        { label: "  Hover mode: Animate PV", checked: config.hover_draw && config.hover_method === 0, action: () => setConfig({ hover_draw: true, hover_method: 0 }) },
+        { label: "  Hover mode: Move under cursor", checked: config.hover_draw && config.hover_method === 1, action: () => setConfig({ hover_draw: true, hover_method: 1 }) },
+        { label: "  Hover mode: Final position", checked: config.hover_draw && config.hover_method === 2, action: () => setConfig({ hover_draw: true, hover_method: 2 }) },
+        { sep: true },
+        { heading: "Online API" },
+        { label: "None", checked: config.looker_api === null, action: () => setConfig({ looker_api: null }) },
+        { label: "ChessDB", checked: config.looker_api === "chessdbcn", action: () => setConfig({ looker_api: "chessdbcn" }) },
+        { label: "Lichess Masters", checked: config.looker_api === "lichess_masters", action: () => setConfig({ looker_api: "lichess_masters" }) },
+        { label: "Lichess Players", checked: config.looker_api === "lichess_plebs", action: () => setConfig({ looker_api: "lichess_plebs" }) },
+        { sep: true },
+        { heading: "Stats in Infobox" },
+        { label: "Centipawns (CP)", checked: Boolean(config.show_cp), action: () => toggleConfig("show_cp") },
+        { label: "Nodes % (N)", checked: Boolean(config.show_n), action: () => toggleConfig("show_n") },
+        { label: "Nodes absolute", checked: Boolean(config.show_n_abs), action: () => toggleConfig("show_n_abs") },
+        { label: "Depth", checked: Boolean(config.show_depth), action: () => toggleConfig("show_depth") },
+        { label: "Policy (P)", checked: Boolean(config.show_p), action: () => toggleConfig("show_p") },
+        { label: "Value (V)", checked: Boolean(config.show_v), action: () => toggleConfig("show_v") },
+        { label: "Q-value", checked: Boolean(config.show_q), action: () => toggleConfig("show_q") },
+        { label: "WDL", checked: Boolean(config.show_wdl), action: () => toggleConfig("show_wdl") },
+        { sep: true },
+        { heading: "Pieces & Background" },
         {
-          label: "None",
-          checked: config.looker_api === null,
-          action: () => setConfig({ looker_api: null }),
+          label: "Choose pieces folder…",
+          action: async () => {
+            const folder = await showFileModal({
+              mode: "directory",
+              title: "Select Custom Pieces Folder",
+              defaultPath: config.pieces_dialog_folder || boot.dirs.docsDir,
+            });
+            if (folder) {
+              callHubAndSave("change_piece_set", folder);
+              setConfig({ pieces_dialog_folder: folder.slice(0, folder.lastIndexOf("/")) || folder });
+            }
+          },
         },
         {
-          label: "ChessDB",
-          checked: config.looker_api === "chessdbcn",
-          action: () => setConfig({ looker_api: "chessdbcn" }),
+          label: "Default pieces",
+          checked: !config.override_piece_directory,
+          action: () => callHubAndSave("change_piece_set", null),
         },
         {
-          label: "Lichess Masters",
-          checked: config.looker_api === "lichess_masters",
-          action: () => setConfig({ looker_api: "lichess_masters" }),
+          label: "Choose background image…",
+          action: async () => {
+            const file = await showFileModal({
+              mode: "open",
+              title: "Select Board Background Image",
+              defaultPath: config.background_dialog_folder || boot.dirs.docsDir,
+              extensions: ["png", "jpg", "jpeg", "webp", "svg"],
+            });
+            if (file) {
+              patchBackgroundLoader();
+              callHubAndSave("change_background", file);
+              setConfig({ background_dialog_folder: file.slice(0, file.lastIndexOf("/")) || file });
+            }
+          },
         },
         {
-          label: "Lichess Players",
-          checked: config.looker_api === "lichess_plebs",
-          action: () => setConfig({ looker_api: "lichess_plebs" }),
+          label: "Default background",
+          checked: !config.override_board,
+          action: () => callHubAndSave("change_background", null),
         },
       ],
     },
     {
-      label: "Play",
+      label: "Sizes",
       items: () => [
-        {
-          label: "Engine plays side to move",
-          action: () => callHub("play_this_colour"),
-        },
-        {
-          label: "Engine plays White",
-          checked: config.behaviour === "play_white",
-          action: () => callHub("set_behaviour", "play_white"),
-        },
-        {
-          label: "Engine plays Black",
-          checked: config.behaviour === "play_black",
-          action: () => callHub("set_behaviour", "play_black"),
-        },
-        {
-          label: "Self-play (engine vs itself)",
-          checked: config.behaviour === "self_play",
-          action: () => callHub("set_behaviour", "self_play"),
-        },
-        {
-          label: "Halt",
-          checked: config.behaviour === "halt",
-          action: () => callHub("set_behaviour", "halt"),
-        },
+        { heading: "Board" },
+        ...[416, 480, 512, 576, 640, 800, 960, 1120].map((sz) => ({
+          label: `${sz} × ${sz}`,
+          checked: config.board_size === sz,
+          action: () => callHubAndSave("set_board_size", sz),
+        })),
         { sep: true },
-        {
-          label: "Load opening book (.bin / .pgn)…",
-          action: async () => {
-            const file = await showFileModal({
-              mode: "open",
-              title: "Load Opening Book",
-              defaultPath: config.book_dialog_folder || boot.dirs.docsDir,
-              extensions: ["bin", "pgn"],
-            });
-            if (file) {
-              if (file.toLowerCase().endsWith(".pgn")) {
-                callHub("load_pgn_book", file);
-              } else {
-                callHub("load_polyglot_book", file);
-              }
-              setConfig({ book_dialog_folder: file.slice(0, file.lastIndexOf("/")) });
-            }
-          },
-        },
-        { label: "Unload opening book", action: () => callHub("unload_book") },
+        { heading: "Infobox Font" },
+        ...[12, 14, 16, 18, 20, 24, 28].map((sz) => ({
+          label: `${sz}px`,
+          checked: config.info_font_size === sz,
+          action: () => callHubAndSave("set_info_font_size", sz),
+        })),
         { sep: true },
-        {
-          label: "Set play move node/time limit…",
-          action: async () => {
-            const cur =
-              (engineconfig[currentEnginePath] && engineconfig[currentEnginePath].search_nodes_special) ||
-              10000;
-            const raw = await showPromptModal({
-              title: "Play Search Limit",
-              message: "Nodes (or milliseconds if limit-by-time is enabled) per engine reply:",
-              defaultValue: String(cur),
-            });
-            if (raw !== null) {
-              const n = Number.parseInt(raw, 10);
-              if (Number.isFinite(n) && n > 0) callHub("set_node_limit_special", n);
-            }
-          },
-        },
-        {
-          label: "Limit by time (ms) instead of nodes",
-          checked: Boolean(
-            engineconfig[currentEnginePath] && engineconfig[currentEnginePath].limit_by_time,
-          ),
-          action: () => callHub("toggle_limit_by_time"),
-        },
+        { heading: "Move History Font" },
+        ...[12, 14, 16, 18, 20, 24].map((sz) => ({
+          label: `${sz}px`,
+          checked: config.pgn_font_size === sz,
+          action: () => callHubAndSave("set_pgn_font_size", sz),
+        })),
+        { sep: true },
+        { heading: "Arrows" },
+        { label: "Small", checked: config.arrow_width === 8, action: () => callHubAndSave("set_arrow_size", 8, 12, 18) },
+        { label: "Medium", checked: config.arrow_width === 12, action: () => callHubAndSave("set_arrow_size", 12, 18, 24) },
+        { label: "Large", checked: config.arrow_width === 16, action: () => callHubAndSave("set_arrow_size", 16, 24, 32) },
+        { label: "Giant", checked: config.arrow_width === 24, action: () => callHubAndSave("set_arrow_size", 24, 32, 40) },
+        { sep: true },
+        { heading: "Winrate Graph Height" },
+        ...[
+          { label: "Hidden (0)", val: 0 },
+          { label: "48px", val: 48 },
+          { label: "64px", val: 64 },
+          { label: "96px", val: 96 },
+          { label: "128px", val: 128 },
+          { label: "160px", val: 160 },
+        ].map((g) => ({
+          label: g.label,
+          checked: config.graph_height === g.val,
+          action: () => callHubAndSave("set_graph_height", g.val),
+        })),
       ],
     },
     {
@@ -427,37 +480,78 @@
       ],
     },
     {
-      label: "Display",
+      label: "Play",
       items: () => [
-        { label: "Flip board", kbd: "F", checked: Boolean(config.flip), action: () => callHub("toggle", "flip") },
-        { label: "Arrows", checked: Boolean(config.arrows_enabled), action: () => toggleConfig("arrows_enabled") },
-        { label: "Next move arrow", checked: Boolean(config.next_move_arrow), action: () => toggleConfig("next_move_arrow") },
-        { label: "Hover PV preview (infobox)", checked: Boolean(config.hover_draw), action: () => toggleConfig("hover_draw") },
-        { label: "  Hover mode: Animate PV", checked: config.hover_draw && config.hover_method === 0, action: () => setConfig({ hover_draw: true, hover_method: 0 }) },
-        { label: "  Hover mode: Move under cursor", checked: config.hover_draw && config.hover_method === 1, action: () => setConfig({ hover_draw: true, hover_method: 1 }) },
-        { label: "  Hover mode: Final position", checked: config.hover_draw && config.hover_method === 2, action: () => setConfig({ hover_draw: true, hover_method: 2 }) },
+        {
+          label: "Engine plays side to move",
+          action: () => callHub("play_this_colour"),
+        },
+        {
+          label: "Engine plays White",
+          checked: config.behaviour === "play_white",
+          action: () => callHub("set_behaviour", "play_white"),
+        },
+        {
+          label: "Engine plays Black",
+          checked: config.behaviour === "play_black",
+          action: () => callHub("set_behaviour", "play_black"),
+        },
+        {
+          label: "Self-play (engine vs itself)",
+          checked: config.behaviour === "self_play",
+          action: () => callHub("set_behaviour", "self_play"),
+        },
+        {
+          label: "Halt",
+          checked: config.behaviour === "halt",
+          action: () => callHub("set_behaviour", "halt"),
+        },
         { sep: true },
-        { heading: "Stats in Infobox" },
-        { label: "Centipawns (CP)", checked: Boolean(config.show_cp), action: () => toggleConfig("show_cp") },
-        { label: "Nodes % (N)", checked: Boolean(config.show_n), action: () => toggleConfig("show_n") },
-        { label: "Nodes absolute", checked: Boolean(config.show_n_abs), action: () => toggleConfig("show_n_abs") },
-        { label: "Depth", checked: Boolean(config.show_depth), action: () => toggleConfig("show_depth") },
-        { label: "Policy (P)", checked: Boolean(config.show_p), action: () => toggleConfig("show_p") },
-        { label: "Value (V)", checked: Boolean(config.show_v), action: () => toggleConfig("show_v") },
-        { label: "Q-value", checked: Boolean(config.show_q), action: () => toggleConfig("show_q") },
-        { label: "WDL", checked: Boolean(config.show_wdl), action: () => toggleConfig("show_wdl") },
-        { sep: true },
-        { heading: "Board Size" },
-        ...[416, 480, 512, 576, 640, 800, 960, 1120].map((sz) => ({
-          label: `${sz} × ${sz}`,
-          checked: config.board_size === sz,
-          action: () => {
-            callHub("set_board_size", sz);
-            if (typeof hub !== "undefined" && hub && typeof hub.save_config === "function") {
-              setTimeout(() => hub.save_config(), 80);
+        {
+          label: "Load opening book (.bin / .pgn)…",
+          action: async () => {
+            const file = await showFileModal({
+              mode: "open",
+              title: "Load Opening Book",
+              defaultPath: config.book_dialog_folder || boot.dirs.docsDir,
+              extensions: ["bin", "pgn"],
+            });
+            if (file) {
+              if (file.toLowerCase().endsWith(".pgn")) {
+                callHub("load_pgn_book", file);
+              } else {
+                callHub("load_polyglot_book", file);
+              }
+              setConfig({ book_dialog_folder: file.slice(0, file.lastIndexOf("/")) });
             }
           },
-        })),
+        },
+        { label: "Unload opening book", action: () => callHub("unload_book") },
+        { sep: true },
+        {
+          label: "Set play move node/time limit…",
+          action: async () => {
+            const cur =
+              (engineconfig[currentEnginePath] && engineconfig[currentEnginePath].search_nodes_special) ||
+              10000;
+            const raw = await showPromptModal({
+              title: "Play Search Limit",
+              message: "Nodes (or milliseconds if limit-by-time is enabled) per engine reply:",
+              defaultValue: String(cur),
+            });
+            if (raw !== null) {
+              const n = Number.parseInt(raw, 10);
+              if (Number.isFinite(n) && n > 0) callHub("set_node_limit_special", n);
+            }
+          },
+        },
+        {
+          label: "Limit by time (ms) instead of nodes",
+          checked: Boolean(
+            engineconfig[currentEnginePath] && engineconfig[currentEnginePath].limit_by_time,
+          ),
+          action: () => callHub("toggle_limit_by_time"),
+        },
       ],
     },
   ];
@@ -636,6 +730,12 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
       e.preventDefault();
       void pasteFromClipboardOrPrompt();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      toggleConfig("hover_draw");
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+      e.preventDefault();
+      callHub("toggle", "lichess_explorer");
     }
   });
 

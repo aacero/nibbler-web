@@ -322,7 +322,7 @@ test("createNibblerWebServer serves HTML, modules bundle, FS API, and live UCI e
 test("menubar.js only invokes existing hub methods in 95_hub.js", () => {
   const menubar = fs.readFileSync(new URL("./menubar.js", import.meta.url), "utf8");
   const hubSrc = fs.readFileSync(new URL("../files/src/renderer/95_hub.js", import.meta.url), "utf8");
-  const targets = [...new Set([...menubar.matchAll(/callHub\(\s*"([^"]+)"/g)].map((m) => m[1]))];
+  const targets = [...new Set([...menubar.matchAll(/callHub(?:AndSave)?\(\s*"([^"]+)"/g)].map((m) => m[1]))];
   assert.ok(targets.length > 20);
   const missing = targets.filter((fn) => !new RegExp(`\\b${fn}\\s*:\\s*function\\b`).test(hubSrc));
   assert.deepEqual(missing, []);
