@@ -23,6 +23,7 @@
   const EVO_LED_GUIDE_FROM = "0 140 255";
   const EVO_LED_GUIDE_TO = "0 210 70";
   const EVO_LED_MISMATCH = "255 75 0";
+  const EVO_MIN_WRITE_INTERVAL_MS = 20;
   const EVO_HEARTBEAT_INTERVAL_MS = 10_000;
   const EVO_HEARTBEAT_TIMEOUT_MS = 4_000;
 
@@ -206,8 +207,11 @@
       this.id = "chessnut-evo";
       this.ws = null;
       this.flipped = false;
-      this.lastRawFen = null;
+      this.lastRawCanonical = null;
       this.litLeds = new Map();
+      this.writeQueue = Promise.resolve();
+      this.lastWriteAt = 0;
+      this.ledBatchSeq = 0;
       this.hbInterval = null;
       this.hbDeadline = null;
       this.onPlacement = null;
@@ -216,11 +220,28 @@
       this.intentionalClose = false;
     }
 
+    async _paceAndSend(ws, cmd) {
+      if (!ws || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return false;
+      const elapsed = Date.now() - this.lastWriteAt;
+      if (elapsed < EVO_MIN_WRITE_INTERVAL_MS) {
+        await new Promise((r) => setTimeout(r, EVO_MIN_WRITE_INTERVAL_MS - elapsed));
+      }
+      if (!ws || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return false;
+      try {
+        ws.send(cmd);
+        this.lastWriteAt = Date.now();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     async connect(rawUrl, { onPlacement, onStatus }) {
       await this.disconnect();
       this.onPlacement = onPlacement;
       this.onStatus = onStatus;
       this.intentionalClose = false;
+      this.lastRawCanonical = null;
 
       let url = rawUrl.trim();
       if (!url) throw new Error("Enter the Chessnut Evo WebSocket URL (e.g. wss://palatka.tail39fd85.ts.net:8889)");
@@ -251,18 +272,25 @@
           this.litLeds.clear();
           onStatus({ state: "connected", detail: `Evo (${parsed.host})` });
           this.startHeartbeat();
-          try { ws.send("fen"); } catch {}
+          // Clear stale LEDs then request initial FEN with 20ms pacing
+          const runInit = async () => {
+            await this._paceAndSend(ws, "led off");
+            await this._paceAndSend(ws, "fen");
+          };
+          this.writeQueue = this.writeQueue.then(runInit, runInit);
           resolve();
         };
 
         ws.onmessage = (ev) => {
           this.clearHeartbeatDeadline();
           const text = typeof ev.data === "string" ? ev.data : "";
-          const pl = parseEvoPlacement(text, this.flipped);
-          if (pl) {
-            this.lastRawFen = text;
-            if (this.onPlacement) this.onPlacement(pl);
-          }
+          const canonical = parseEvoPlacement(text, false);
+          if (!canonical) return;
+          // Deduplicate unchanged heartbeat FEN frames so they never re-trigger reconciler
+          if (canonical === this.lastRawCanonical) return;
+          this.lastRawCanonical = canonical;
+          const pl = this.flipped ? parseEvoPlacement(canonical, true) : canonical;
+          if (pl && this.onPlacement) this.onPlacement(pl);
         };
 
         ws.onerror = () => {
@@ -276,6 +304,7 @@
         ws.onclose = () => {
           this.stopHeartbeat();
           this.litLeds.clear();
+          this.lastRawCanonical = null;
           if (this.ws === ws) this.ws = null;
           if (!settled) {
             clearTimeout(timer);
@@ -298,17 +327,18 @@
       this.stopHeartbeat();
       this.hbInterval = setInterval(() => {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-        try {
-          this.ws.send("fen");
+        const ws = this.ws;
+        const probe = async () => {
+          const ok = await this._paceAndSend(ws, "fen");
+          if (!ok) return;
           this.clearHeartbeatDeadline();
           this.hbDeadline = setTimeout(() => {
-            if (this.ws) {
-              try { this.ws.close(); } catch {}
+            if (this.ws === ws) {
+              try { ws.close(); } catch {}
             }
           }, EVO_HEARTBEAT_TIMEOUT_MS);
-        } catch {
-          try { this.ws.close(); } catch {}
-        }
+        };
+        this.writeQueue = this.writeQueue.then(probe, probe);
       }, EVO_HEARTBEAT_INTERVAL_MS);
     }
 
@@ -330,14 +360,17 @@
     setFlipped(flipped) {
       if (this.flipped === flipped) return;
       this.flipped = flipped;
-      if (this.lastRawFen && this.onPlacement) {
-        const pl = parseEvoPlacement(this.lastRawFen, this.flipped);
+      if (this.lastRawCanonical && this.onPlacement) {
+        const pl = this.flipped
+          ? parseEvoPlacement(this.lastRawCanonical, true)
+          : this.lastRawCanonical;
         if (pl) this.onPlacement(pl);
       }
     }
 
     setLeds(squares, tone) {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const ws = this.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const next = new Map();
       for (let i = 0; i < squares.length; i++) {
         const idx = encodeEvoLedIndex(squares[i], this.flipped);
@@ -350,39 +383,51 @@
             : EVO_LED_MISMATCH;
         next.set(idx, color);
       }
-      if (next.size === 0) {
-        if (this.litLeds.size > 0) {
-          try { this.ws.send("led off"); } catch {}
-          this.litLeds.clear();
-        }
-        return;
-      }
-      let offCount = 0;
-      for (const idx of this.litLeds.keys()) {
-        if (!next.has(idx)) offCount++;
-      }
-      if (offCount > next.size + 4) {
-        try { this.ws.send("led off"); } catch {}
-        for (const [idx, color] of next) {
-          try { this.ws.send(`led ${idx} true ${color}`); } catch {}
-        }
-      } else {
-        for (const idx of this.litLeds.keys()) {
-          if (!next.has(idx)) {
-            try { this.ws.send(`led ${idx} false 0 0 0`); } catch {}
+
+      const seq = ++this.ledBatchSeq;
+      const run = async () => {
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.ledBatchSeq !== seq) return;
+        const cmds = [];
+        if (next.size === 0) {
+          if (this.litLeds.size > 0) cmds.push("led off");
+        } else {
+          let offCount = 0;
+          for (const idx of this.litLeds.keys()) {
+            if (!next.has(idx)) offCount++;
+          }
+          if (offCount > next.size + 4) {
+            cmds.push("led off");
+            for (const [idx, color] of next) cmds.push(`led ${idx} true ${color}`);
+          } else {
+            for (const idx of this.litLeds.keys()) {
+              if (!next.has(idx)) cmds.push(`led ${idx} false 0 0 0`);
+            }
+            for (const [idx, color] of next) {
+              if (this.litLeds.get(idx) !== color) cmds.push(`led ${idx} true ${color}`);
+            }
           }
         }
-        for (const [idx, color] of next) {
-          if (this.litLeds.get(idx) !== color) {
-            try { this.ws.send(`led ${idx} true ${color}`); } catch {}
+        for (const cmd of cmds) {
+          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.ledBatchSeq !== seq) return;
+          const sent = await this._paceAndSend(ws, cmd);
+          if (!sent) return;
+          if (cmd === "led off") {
+            this.litLeds.clear();
+          } else {
+            const parts = cmd.split(" ");
+            const idx = Number(parts[1]);
+            if (parts[2] === "true") this.litLeds.set(idx, parts.slice(3).join(" "));
+            else if (parts[2] === "false") this.litLeds.delete(idx);
           }
         }
-      }
-      this.litLeds = next;
+      };
+
+      this.writeQueue = this.writeQueue.then(run, run);
     }
 
     async disconnect() {
       this.intentionalClose = true;
+      this.ledBatchSeq++;
       this.stopHeartbeat();
       if (this.ws) {
         try {
@@ -392,7 +437,7 @@
         this.ws = null;
       }
       this.litLeds.clear();
-      this.lastRawFen = null;
+      this.lastRawCanonical = null;
     }
   }
 
@@ -665,6 +710,60 @@
     }
   }
 
+  function getNodeGuideSquares(node) {
+    if (!node || !node.move) return null;
+    const uci =
+      typeof node.move_old_format === "function" ? node.move_old_format() : node.move;
+    if (typeof uci === "string" && uci.length >= 4) {
+      return [uci.slice(0, 2), uci.slice(2, 4)];
+    }
+    return null;
+  }
+
+  function onSoftwarePositionChanged() {
+    const board = getHubBoard();
+    if (!board) return;
+    const fen = placementFromFen(board.fen(true));
+    if (fen === state.lastKnownFen) return;
+    state.lastKnownFen = fen;
+    clearKingHint();
+    if (state.debounceTimer) {
+      clearTimeout(state.debounceTimer);
+      state.debounceTimer = null;
+    }
+
+    if (state.lastPhysical && state.lastPhysical !== fen) {
+      // Software board advanced (engine reply, UI click, tree nav) ahead of physical board:
+      // enter guided-sync mode (synced = false) so stale physical board NEVER triggers a takeback!
+      state.synced = false;
+      state.guideSquares = getNodeGuideSquares(hub.tree.node);
+    } else if (state.lastPhysical === fen) {
+      state.synced = true;
+      state.guideSquares = null;
+    }
+    refreshLeds();
+  }
+
+  // Post-hook hub.position_changed (zero edits to upstream Nibbler files) for instant LED updates
+  let hubHooked = false;
+  function tryHookHub() {
+    if (hubHooked || typeof hub === "undefined" || !hub || typeof hub.position_changed !== "function") {
+      return;
+    }
+    hubHooked = true;
+    const orig = hub.position_changed.bind(hub);
+    hub.position_changed = function (...args) {
+      const ret = orig(...args);
+      try {
+        onSoftwarePositionChanged();
+      } catch {
+        // ignore
+      }
+      return ret;
+    };
+  }
+  tryHookHub();
+
   function reconcilePlacement(physicalPlacement) {
     state.lastPhysical = physicalPlacement;
     const board = getHubBoard();
@@ -672,8 +771,13 @@
     const expected = placementFromFen(board.fen(true));
 
     if (physicalPlacement === expected) {
+      if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
+      }
       state.synced = true;
       state.guideSquares = null;
+      state.lastKnownFen = expected;
       clearKingHint();
       refreshLeds();
       return;
@@ -689,6 +793,7 @@
     if (state.debounceTimer) clearTimeout(state.debounceTimer);
     state.debounceTimer = setTimeout(() => {
       state.debounceTimer = null;
+      if (!state.synced) return;
       const curBoard = getHubBoard();
       if (!curBoard || !state.lastPhysical) return;
       const curExpected = placementFromFen(curBoard.fen(true));
@@ -701,21 +806,24 @@
         if (placementFromFen(nextBoard.fen(true)) === state.lastPhysical) {
           clearKingHint();
           state.guideSquares = null;
+          // Set lastKnownFen BEFORE hub.move() so any synchronous follow-up (book move) is detected
+          state.lastKnownFen = state.lastPhysical;
           hub.move(uci);
           playMoveCue();
-          state.lastKnownFen = placementFromFen(hub.tree.node.board.fen(true));
+          onSoftwarePositionChanged();
           refreshLeds();
           return;
         }
       }
 
-      // 2. Check takeback to parent position
+      // 2. Check takeback to parent position (only possible while synced === true!)
       const parent = hub.tree.node.parent;
       if (parent && parent.board && placementFromFen(parent.board.fen(true)) === state.lastPhysical) {
         clearKingHint();
         state.guideSquares = null;
+        state.lastKnownFen = state.lastPhysical;
         hub.prev();
-        state.lastKnownFen = placementFromFen(hub.tree.node.board.fen(true));
+        onSoftwarePositionChanged();
         refreshLeds();
         return;
       }
@@ -725,29 +833,12 @@
     }, 120);
   }
 
-  // Watch Nibbler board changes (engine replies, tree navigation, board flip)
+  // Watch Nibbler board orientation & fallback position sync
   setInterval(() => {
+    tryHookHub();
     if (!state.adapter || state.status.state !== "connected") return;
     state.adapter.setFlipped(getEffectiveFlipped());
-
-    const board = getHubBoard();
-    if (!board) return;
-    const fen = placementFromFen(board.fen(true));
-    if (fen !== state.lastKnownFen) {
-      state.lastKnownFen = fen;
-      clearKingHint();
-      if (state.lastPhysical && state.lastPhysical !== fen) {
-        const lastMove = hub.tree.node && hub.tree.node.move;
-        if (lastMove && lastMove.length >= 4) {
-          state.guideSquares = [lastMove.slice(0, 2), lastMove.slice(2, 4)];
-        } else {
-          state.guideSquares = null;
-        }
-      } else {
-        state.guideSquares = null;
-      }
-      refreshLeds();
-    }
+    onSoftwarePositionChanged();
   }, 150);
 
   // --- UI: TopBar Pill + Popover ---
@@ -768,6 +859,9 @@
       if (state.synced) {
         pill.classList.add("connected");
         pill.innerHTML = `<span class="dot"></span><span>${st.detail || "E-Board"}</span>`;
+      } else if (state.guideSquares && state.guideSquares.length === 2) {
+        pill.classList.add("warning");
+        pill.innerHTML = `<span class="dot"></span><span>Move ${state.guideSquares[0]}→${state.guideSquares[1]}</span>`;
       } else {
         pill.classList.add("warning");
         pill.innerHTML = `<span class="dot"></span><span>Sync board…</span>`;

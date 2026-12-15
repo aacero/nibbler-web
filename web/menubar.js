@@ -202,7 +202,7 @@
       label: "Play",
       items: () => [
         {
-          label: "Play this colour (engine plays other)",
+          label: "Engine plays side to move",
           action: () => callHub("play_this_colour"),
         },
         {
