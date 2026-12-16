@@ -398,7 +398,21 @@
         // ignore
       }
     });
+    sseSource.addEventListener("engine-timeout", () => {
+      showToast("Analysis paused after time limit (press Go or Space to resume)", "warning");
+    });
     return sseSource;
+  }
+
+  function closeSse() {
+    if (sseSource) {
+      try {
+        sseSource.close();
+      } catch {
+        // ignore
+      }
+      sseSource = null;
+    }
   }
 
   class LineEmitter {
@@ -754,10 +768,10 @@
 
   window.require = makeRequire("");
 
-  // Stop any spawned engines if the browser tab is closed cleanly.
-  window.addEventListener("beforeunload", () => {
+  // Stop spawned engines and close SSE cleanly on pagehide (works on mobile & desktop).
+  window.addEventListener("pagehide", () => {
     try {
-      const tok = getToken();
+      closeSse();
       if (activeEngines.size > 0) {
         fetch("/api/engine/stop", {
           method: "POST",
@@ -767,9 +781,14 @@
           credentials: "same-origin",
         }).catch(() => {});
       }
-      void tok;
     } catch {
       // ignore
+    }
+  });
+
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted && activeEngines.size > 0) {
+      ensureSse();
     }
   });
 })();

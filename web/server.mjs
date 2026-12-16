@@ -331,13 +331,27 @@ class EngineManager {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
-    const entry = { id, path: executablePath, child, closed: false };
+    const now = Date.now();
+    const entry = {
+      id,
+      path: executablePath,
+      child,
+      closed: false,
+      searching: false,
+      searchStartedMs: null,
+      lastActivityMs: now,
+    };
     this.engines.set(id, entry);
 
     const outRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
     const errRl = readline.createInterface({ input: child.stderr, crlfDelay: Infinity });
 
     outRl.on("line", (line) => {
+      if (line.startsWith("bestmove")) {
+        entry.searching = false;
+        entry.searchStartedMs = null;
+        entry.lastActivityMs = Date.now();
+      }
       this.broadcast("engine-stdout", { id, line });
     });
     errRl.on("line", (line) => {
@@ -349,6 +363,8 @@ class EngineManager {
     });
     child.once("exit", (code, signal) => {
       entry.closed = true;
+      entry.searching = false;
+      entry.searchStartedMs = null;
       outRl.close();
       errRl.close();
       this.engines.delete(id);
@@ -363,7 +379,53 @@ class EngineManager {
     if (!entry || entry.closed || !entry.child.stdin || entry.child.stdin.destroyed) {
       throw new PathError("ENOENT", `Engine ${id} is not running`);
     }
+    const now = Date.now();
+    entry.lastActivityMs = now;
+    const trimmed = line.trim();
+    if (trimmed === "go" || trimmed.startsWith("go ")) {
+      entry.searching = true;
+      entry.searchStartedMs = now;
+    } else if (trimmed === "stop" || trimmed === "quit") {
+      entry.searching = false;
+      entry.searchStartedMs = null;
+    }
     entry.child.stdin.write(`${line}\n`);
+  }
+
+  reap({ idleProcessTimeoutMs = 0, maxSearchDurationMs = 0 } = {}) {
+    const now = Date.now();
+    let timedOut = 0;
+    let idleEvicted = 0;
+    for (const [id, entry] of [...this.engines.entries()]) {
+      if (entry.closed) continue;
+      if (
+        entry.searching &&
+        maxSearchDurationMs > 0 &&
+        entry.searchStartedMs !== null &&
+        now - entry.searchStartedMs >= maxSearchDurationMs
+      ) {
+        try {
+          if (entry.child.stdin && !entry.child.stdin.destroyed) {
+            entry.child.stdin.write("stop\n");
+          }
+        } catch {
+          // ignore
+        }
+        entry.searching = false;
+        entry.searchStartedMs = null;
+        entry.lastActivityMs = now;
+        timedOut++;
+        this.broadcast("engine-timeout", { id, reason: "max_search_duration" });
+      } else if (
+        !entry.searching &&
+        idleProcessTimeoutMs > 0 &&
+        now - entry.lastActivityMs >= idleProcessTimeoutMs
+      ) {
+        this.stop(id);
+        idleEvicted++;
+      }
+    }
+    return { timedOut, idleEvicted };
   }
 
   stop(id) {
@@ -423,6 +485,19 @@ export function createNibblerWebServer(cfg) {
   });
 
   const sseClients = new Set();
+  let lastSseZeroAt = null;
+
+  function addSseClient(res) {
+    sseClients.add(res);
+    lastSseZeroAt = null;
+  }
+
+  function removeSseClient(res) {
+    const deleted = sseClients.delete(res);
+    if (deleted && sseClients.size === 0) {
+      lastSseZeroAt = Date.now();
+    }
+  }
 
   function broadcast(event, payload) {
     if (sseClients.size === 0) return;
@@ -431,23 +506,50 @@ export function createNibblerWebServer(cfg) {
       try {
         res.write(msg);
       } catch {
-        sseClients.delete(res);
+        removeSseClient(res);
       }
     }
   }
 
   const engineMgr = new EngineManager(broadcast);
 
+  const lifecycle = {
+    orphanGraceMs: cfg.lifecycle?.orphanGraceMs ?? 10_000,
+    idleProcessTimeoutMs: cfg.lifecycle?.idleProcessTimeoutMs ?? 300_000,
+    maxSearchDurationMs: cfg.lifecycle?.maxSearchDurationMs ?? 600_000,
+    reaperIntervalMs: cfg.lifecycle?.reaperIntervalMs ?? 2_000,
+  };
+
   const keepAliveTimer = setInterval(() => {
     for (const res of sseClients) {
       try {
         res.write(": ping\n\n");
       } catch {
-        sseClients.delete(res);
+        removeSseClient(res);
       }
     }
   }, 15_000);
   keepAliveTimer.unref();
+
+  const reaperTimer =
+    lifecycle.reaperIntervalMs > 0
+      ? setInterval(() => {
+          if (
+            lifecycle.orphanGraceMs > 0 &&
+            sseClients.size === 0 &&
+            lastSseZeroAt !== null &&
+            Date.now() - lastSseZeroAt >= lifecycle.orphanGraceMs &&
+            engineMgr.engines.size > 0
+          ) {
+            engineMgr.stopAll();
+          }
+          engineMgr.reap({
+            idleProcessTimeoutMs: lifecycle.idleProcessTimeoutMs,
+            maxSearchDurationMs: lifecycle.maxSearchDurationMs,
+          });
+        }, lifecycle.reaperIntervalMs)
+      : null;
+  reaperTimer?.unref();
 
   function serveStaticFile(res, filePath) {
     let real;
@@ -524,9 +626,9 @@ export function createNibblerWebServer(cfg) {
           "X-Accel-Buffering": "no",
         });
         res.write(": connected\n\n");
-        sseClients.add(res);
+        addSseClient(res);
         req.on("close", () => {
-          sseClients.delete(res);
+          removeSseClient(res);
         });
         return;
       }
@@ -695,6 +797,7 @@ export function createNibblerWebServer(cfg) {
 
   function shutdown() {
     clearInterval(keepAliveTimer);
+    if (reaperTimer) clearInterval(reaperTimer);
     engineMgr.stopAll();
     for (const res of sseClients) {
       try {

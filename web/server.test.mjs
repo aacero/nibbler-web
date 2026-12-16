@@ -335,6 +335,43 @@ test("menubar.js and layout.js only invoke existing hub methods in 95_hub.js", (
   assert.deepEqual(missing, []);
 });
 
+function makeFakeUciEngine(dir) {
+  const scriptPath = path.join(dir, "fake_uci.mjs");
+  fs.writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const cmd = line.trim();
+  if (cmd === "uci") {
+    console.log("id name FakeUCI");
+    console.log("uciok");
+  } else if (cmd === "isready") {
+    console.log("readyok");
+  } else if (cmd.startsWith("go")) {
+    console.log("info depth 10 score cp 25 pv e2e4 e7e5");
+  } else if (cmd === "stop") {
+    console.log("bestmove e2e4");
+  } else if (cmd === "quit") {
+    process.exit(0);
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  return scriptPath;
+}
+
+async function waitUntil(fn, timeoutMs = 3000, pollMs = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await fn()) return true;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return false;
+}
+
 test("renderWebHtml injects viewport, text-scale, and layout.js", async () => {
   const root = makeTempDir("nibbler-html-");
   const dataDir = path.join(root, "data");
@@ -350,6 +387,7 @@ test("renderWebHtml injects viewport, text-scale, and layout.js", async () => {
     authToken: "html-tok",
     noToken: false,
     readOnly: true,
+    lifecycle: { reaperIntervalMs: 0 },
   });
   await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
   try {
@@ -360,6 +398,159 @@ test("renderWebHtml injects viewport, text-scale, and layout.js", async () => {
     assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0, viewport-fit=cover">/);
     assert.match(html, /<meta name="text-scale" content="scale">/);
     assert.match(html, /<script src="\/web\/layout\.js"><\/script>/);
+  } finally {
+    srv.shutdown();
+    srv.server.closeAllConnections();
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("SSE disconnect reaps orphaned UCI engine after orphanGraceMs", async () => {
+  const root = makeTempDir("nibbler-orphan-");
+  const dataDir = path.join(root, "data");
+  const engineDir = path.join(root, "engines");
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(engineDir, { recursive: true });
+  const fakeEngine = makeFakeUciEngine(engineDir);
+
+  const srv = createNibblerWebServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir,
+    docsDir: path.join(root, "docs"),
+    engineDirs: [engineDir],
+    allowedHosts: [],
+    allowedOrigins: [],
+    authToken: "orphan-tok",
+    noToken: false,
+    readOnly: false,
+    lifecycle: {
+      orphanGraceMs: 80,
+      idleProcessTimeoutMs: 60_000,
+      maxSearchDurationMs: 60_000,
+      reaperIntervalMs: 25,
+    },
+  });
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = srv.server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const headers = { "X-Session-Token": "orphan-tok", "Content-Type": "application/json" };
+
+    // Connect SSE client
+    const ac = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events?token=orphan-tok`, { signal: ac.signal });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body.getReader();
+    await reader.read(); // initial ": connected"
+
+    // Start engine and begin search
+    const startRes = await fetch(`${baseUrl}/api/engine/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: fs.realpathSync(fakeEngine) }),
+    });
+    assert.equal(startRes.status, 200);
+    const { id } = await startRes.json();
+    await fetch(`${baseUrl}/api/engine/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id, lines: ["uci", "go infinite"] }),
+    });
+
+    // While SSE is connected, engine remains alive past orphanGraceMs
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(srv.engineMgr.engines.size, 1);
+
+    // Abort SSE (simulate tab crash/close without pagehide)
+    ac.abort();
+    await reader.cancel().catch(() => {});
+
+    const reaped = await waitUntil(() => srv.engineMgr.engines.size === 0, 2000);
+    assert.equal(reaped, true, "expected orphaned UCI engine to be reaped after SSE disconnect");
+  } finally {
+    srv.shutdown();
+    srv.server.closeAllConnections();
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("maxSearchDurationMs stops infinite search with engine-timeout and idleProcessTimeoutMs evicts idle engine", async () => {
+  const root = makeTempDir("nibbler-timeout-");
+  const dataDir = path.join(root, "data");
+  const engineDir = path.join(root, "engines");
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(engineDir, { recursive: true });
+  const fakeEngine = makeFakeUciEngine(engineDir);
+
+  const srv = createNibblerWebServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir,
+    docsDir: path.join(root, "docs"),
+    engineDirs: [engineDir],
+    allowedHosts: [],
+    allowedOrigins: [],
+    authToken: "timeout-tok",
+    noToken: false,
+    readOnly: false,
+    lifecycle: {
+      orphanGraceMs: 60_000,
+      idleProcessTimeoutMs: 120,
+      maxSearchDurationMs: 100,
+      reaperIntervalMs: 25,
+    },
+  });
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = srv.server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const headers = { "X-Session-Token": "timeout-tok", "Content-Type": "application/json" };
+
+    let sawTimeout = false;
+    const ac = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events?token=timeout-tok`, { signal: ac.signal });
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    const readLoop = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          if (buf.includes("event: engine-timeout")) {
+            sawTimeout = true;
+          }
+        }
+      } catch {
+        // aborted on teardown
+      }
+    })();
+
+    const startRes = await fetch(`${baseUrl}/api/engine/start`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ path: fs.realpathSync(fakeEngine) }),
+    });
+    const { id } = await startRes.json();
+    await fetch(`${baseUrl}/api/engine/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id, lines: ["uci", "go infinite"] }),
+    });
+
+    assert.equal(await waitUntil(() => sawTimeout, 2000), true, "expected engine-timeout SSE event");
+    assert.equal(
+      await waitUntil(() => srv.engineMgr.engines.size === 0, 2000),
+      true,
+      "expected idle engine eviction after timeout",
+    );
+
+    ac.abort();
+    await readLoop;
   } finally {
     srv.shutdown();
     srv.server.closeAllConnections();
