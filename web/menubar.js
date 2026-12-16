@@ -572,9 +572,100 @@
     }
   }
 
+  // Compact ☰ menu button for phones & narrow viewports
+  const compactGroup = document.createElement("div");
+  compactGroup.className = "web-menu-group web-menu-compact-group";
+
+  const compactTrigger = document.createElement("button");
+  compactTrigger.type = "button";
+  compactTrigger.className = "web-menu-trigger web-menu-compact-trigger";
+  compactTrigger.textContent = "☰ Menu";
+  compactTrigger.setAttribute("aria-label", "Open application menu");
+
+  const compactDropdown = document.createElement("div");
+  compactDropdown.className = "web-menu-dropdown web-menu-compact-dropdown";
+
+  let activeCompactSection = MENUS[0].label;
+
+  function renderCompactDropdown() {
+    compactDropdown.innerHTML = "";
+    const navRow = document.createElement("div");
+    navRow.className = "web-compact-menu-tabs";
+    for (const menuDef of MENUS) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = `web-compact-menu-tab${menuDef.label === activeCompactSection ? " active" : ""}`;
+      tab.textContent = menuDef.label;
+      tab.onclick = (e) => {
+        e.stopPropagation();
+        activeCompactSection = menuDef.label;
+        renderCompactDropdown();
+      };
+      navRow.append(tab);
+    }
+    compactDropdown.append(navRow);
+
+    const activeDef = MENUS.find((m) => m.label === activeCompactSection) || MENUS[0];
+    const itemsBox = document.createElement("div");
+    itemsBox.className = "web-compact-menu-items";
+    for (const item of activeDef.items()) {
+      if (item.sep) {
+        const sep = document.createElement("div");
+        sep.className = "web-menu-sep";
+        itemsBox.append(sep);
+        continue;
+      }
+      if (item.heading) {
+        const h = document.createElement("div");
+        h.className = "web-menu-heading";
+        h.textContent = item.heading;
+        itemsBox.append(h);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "web-menu-item";
+      const chk = document.createElement("span");
+      chk.className = "web-menu-check";
+      chk.textContent = item.checked ? "✓" : "";
+      const lbl = document.createElement("span");
+      lbl.className = "web-menu-label";
+      lbl.textContent = item.label;
+      btn.append(chk, lbl);
+      if (item.kbd) {
+        const kbd = document.createElement("span");
+        kbd.className = "web-menu-kbd";
+        kbd.textContent = item.kbd;
+        btn.append(kbd);
+      }
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeMenus();
+        void item.action();
+      };
+      itemsBox.append(btn);
+    }
+    compactDropdown.append(itemsBox);
+  }
+
+  compactTrigger.onclick = (e) => {
+    e.stopPropagation();
+    if (openGroup === compactGroup) {
+      closeMenus();
+    } else {
+      closeMenus();
+      renderCompactDropdown();
+      compactGroup.classList.add("open");
+      openGroup = compactGroup;
+    }
+  };
+
+  compactGroup.append(compactTrigger, compactDropdown);
+  left.append(compactGroup);
+
   for (const menuDef of MENUS) {
     const group = document.createElement("div");
-    group.className = "web-menu-group";
+    group.className = "web-menu-group web-menu-desktop-group";
 
     const trigger = document.createElement("button");
     trigger.type = "button";
@@ -655,7 +746,7 @@
   // Quick-action pills on the right side
   const enginePill = document.createElement("button");
   enginePill.type = "button";
-  enginePill.className = "web-pill";
+  enginePill.className = "web-pill web-engine-pill";
   enginePill.title = "Switch engine";
   enginePill.onclick = () => callHub("show_fast_engine_chooser");
   right.append(enginePill);
@@ -667,11 +758,16 @@
 
   const goBtn = document.createElement("button");
   goBtn.type = "button";
-  goBtn.className = "web-pill";
-  goBtn.textContent = "▶ Go / Halt";
+  goBtn.className = "web-pill web-go-pill";
+  goBtn.textContent = "▶ Go";
   goBtn.title = "Toggle analysis (Space)";
   goBtn.onclick = () => callHub("toggle_go");
   right.append(goBtn);
+
+  // Slot for layout.js pill
+  const layoutSlot = document.createElement("div");
+  layoutSlot.id = "web-layout-slot";
+  right.append(layoutSlot);
 
   // Slot for eboard.js pill
   const eboardSlot = document.createElement("div");

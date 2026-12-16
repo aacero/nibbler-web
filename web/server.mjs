@@ -281,6 +281,8 @@ function renderWebHtml(rawHtml, authToken, bootstrap) {
   );
 
   const headInject = [
+    `  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">`,
+    `  <meta name="text-scale" content="scale">`,
     authToken
       ? `  <meta name="nibbler-web-token" content="${htmlEscapeAttr(authToken)}">`
       : "",
@@ -303,6 +305,7 @@ function renderWebHtml(rawHtml, authToken, bootstrap) {
 
   const postStartInject = [
     `  <script src="/web/menubar.js"></script>`,
+    `  <script src="/web/layout.js"></script>`,
     `  <script src="/web/eboard.js"></script>`,
   ].join("\n");
 

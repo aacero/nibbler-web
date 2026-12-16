@@ -319,11 +319,51 @@ test("createNibblerWebServer serves HTML, modules bundle, FS API, and live UCI e
   }
 });
 
-test("menubar.js only invokes existing hub methods in 95_hub.js", () => {
+test("menubar.js and layout.js only invoke existing hub methods in 95_hub.js", () => {
   const menubar = fs.readFileSync(new URL("./menubar.js", import.meta.url), "utf8");
+  const layout = fs.readFileSync(new URL("./layout.js", import.meta.url), "utf8");
   const hubSrc = fs.readFileSync(new URL("../files/src/renderer/95_hub.js", import.meta.url), "utf8");
-  const targets = [...new Set([...menubar.matchAll(/callHub(?:AndSave)?\(\s*"([^"]+)"/g)].map((m) => m[1]))];
+  const targets = [
+    ...new Set(
+      [...menubar.matchAll(/callHub(?:AndSave)?\(\s*"([^"]+)"/g), ...layout.matchAll(/callHub\(\s*"([^"]+)"/g)].map(
+        (m) => m[1],
+      ),
+    ),
+  ];
   assert.ok(targets.length > 20);
   const missing = targets.filter((fn) => !new RegExp(`\\b${fn}\\s*:\\s*function\\b`).test(hubSrc));
   assert.deepEqual(missing, []);
+});
+
+test("renderWebHtml injects viewport, text-scale, and layout.js", async () => {
+  const root = makeTempDir("nibbler-html-");
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const srv = createNibblerWebServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir,
+    docsDir: path.join(root, "docs"),
+    engineDirs: [],
+    allowedHosts: [],
+    allowedOrigins: [],
+    authToken: "html-tok",
+    noToken: false,
+    readOnly: true,
+  });
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = srv.server.address().port;
+    const res = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0, viewport-fit=cover">/);
+    assert.match(html, /<meta name="text-scale" content="scale">/);
+    assert.match(html, /<script src="\/web\/layout\.js"><\/script>/);
+  } finally {
+    srv.shutdown();
+    srv.server.closeAllConnections();
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
