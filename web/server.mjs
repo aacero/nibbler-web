@@ -47,7 +47,7 @@ OPTIONS:
     --docs-dir <DIR>         Writable documents dir for PGNs & Polyglot books
                              (default: <data-dir>/documents)
     --engine-dir <DIR>       Additional read-only dir allowed for UCI engines & weights (repeatable)
-    --allowed-host <HOST>    Additional allowed Host header, e.g. palatka.tail39fd85.ts.net:8784 (repeatable)
+    --allowed-host <HOST>    Additional allowed Host header, e.g. myhost.tailnet.ts.net:8784 (repeatable)
     --allowed-origin <URL>   Additional allowed Origin header (repeatable)
     --token <TOKEN>          Use a fixed session token instead of generating a random 256-bit token
     --no-token               Disable session token checks (trusted loopback debugging only)

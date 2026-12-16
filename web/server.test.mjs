@@ -21,14 +21,14 @@ test("SecurityGuard blocks DNS rebinding Host and cross-site Origin", () => {
   const token = generateSessionToken();
   const guard = new SecurityGuard({
     host: "127.0.0.1",
-    allowedHosts: ["palatka.tail39fd85.ts.net:8784"],
-    allowedOrigins: ["https://palatka.tail39fd85.ts.net:8784"],
+    allowedHosts: ["example.tailnet.ts.net:8784"],
+    allowedOrigins: ["https://example.tailnet.ts.net:8784"],
     authToken: token,
   });
 
   // Allowed loopback & tailnet hosts
   assert.equal(check(guard, "GET", "/", { host: "127.0.0.1:8784" }).ok, true);
-  assert.equal(check(guard, "GET", "/", { host: "palatka.tail39fd85.ts.net:8784" }).ok, true);
+  assert.equal(check(guard, "GET", "/", { host: "example.tailnet.ts.net:8784" }).ok, true);
 
   // Evil DNS rebinding host blocked
   const badHost = check(guard, "GET", "/", { host: "evil.example.com:8784" });
@@ -77,8 +77,8 @@ test("SecurityGuard blocks DNS rebinding Host and cross-site Origin", () => {
   // Allowed tailnet Origin accepted
   assert.equal(
     check(guard, "POST", "/api/engine/start", {
-      host: "palatka.tail39fd85.ts.net:8784",
-      origin: "https://palatka.tail39fd85.ts.net:8784",
+      host: "example.tailnet.ts.net:8784",
+      origin: "https://example.tailnet.ts.net:8784",
       "x-session-token": token,
     }).ok,
     true,

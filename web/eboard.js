@@ -255,11 +255,11 @@
       this.lastRawCanonical = null;
 
       let url = rawUrl.trim();
-      if (!url) throw new Error("Enter the Chessnut Evo WebSocket URL (e.g. wss://palatka.tail39fd85.ts.net:8889)");
+      if (!url) throw new Error("Enter the Chessnut Evo WebSocket URL (e.g. wss://myhost.tailnet.ts.net:8889)");
       if (!/^wss?:\/\//i.test(url)) url = `ws://${url}`;
       const parsed = new URL(url);
       if (window.location.protocol === "https:" && parsed.protocol === "ws:" && !/^(localhost|127\.0\.0\.1|::1)$/.test(parsed.hostname)) {
-        throw new Error("HTTPS page blocks insecure ws:// — use wss://palatka.tail39fd85.ts.net:8889");
+        throw new Error("HTTPS page blocks insecure ws:// — use wss://<your-host>:8889");
       }
       this.connectedUrl = parsed.toString();
 
@@ -655,9 +655,9 @@
     disconnectSoundEnabled: localStorage.getItem(STORAGE_DISC_SOUND) !== "false",
     evoUrl:
       localStorage.getItem(STORAGE_EVO_URL) ||
-      (window.location.hostname.includes("palatka")
-        ? "wss://palatka.tail39fd85.ts.net:8889"
-        : "ws://100.69.69.53:8888"),
+      (window.location.protocol === "https:"
+        ? `wss://${window.location.hostname}:8889`
+        : "ws://127.0.0.1:8888"),
     lastPhysical: null,
     synced: false,
     debounceTimer: null,
@@ -1072,7 +1072,10 @@
     const evoInput = document.createElement("input");
     evoInput.className = "web-eboard-input";
     evoInput.value = state.evoUrl;
-    evoInput.placeholder = "wss://palatka.tail39fd85.ts.net:8889";
+    evoInput.placeholder =
+      window.location.protocol === "https:"
+        ? `wss://${window.location.hostname}:8889`
+        : "wss://myhost.tailnet.ts.net:8889";
     evoInput.oninput = () => {
       state.evoUrl = evoInput.value;
     };

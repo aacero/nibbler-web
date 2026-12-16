@@ -1,3 +1,14 @@
+# nibbler-web
+
+> **Browser & mobile/tablet web bridge for [Nibbler](https://github.com/rooklift/nibbler)** — run Nibbler in any desktop or mobile browser (locally or over Tailscale Serve) with zero npm dependencies, zero modifications to upstream `files/src/`, responsive **Board + Tabs / Stacked** layouts, touch-friendly scaling, orphaned/idle UCI engine reaping, and built-in **Chessnut Pro / Air / Go (USB/BLE) & Chessnut Evo (`wss://`)** e-board support.
+>
+> **Quick start:** `node web/server.mjs --engine-dir /path/to/engines` → open `http://127.0.0.1:8784/`  
+> See [`web/README.md`](./web/README.md) for architecture, CLI options, and tests (including the opt-in Android emulator E2E suite).
+>
+> Upstream desktop Nibbler (`master` branch / `files/src/`) is preserved verbatim from [`rooklift/nibbler`](https://github.com/rooklift/nibbler) (GPL-3.0).
+
+---
+
 # Nibbler
 
 Nibbler is a real-time analysis GUI for [Leela Chess Zero](http://lczero.org/play/quickstart/) (Lc0), which runs Leela in the background and constantly displays opinions about the current position. You can also compel the engine to evaluate one or more specific moves. Nibbler is loosely inspired by [Lizzie](https://github.com/featurecat/lizzie) and [Sabaki](https://github.com/SabakiHQ/Sabaki).
