@@ -27,4 +27,7 @@ node web/server.mjs \
 
 ```bash
 node --test web/server.test.mjs
+
+# Opt-in Android Emulator E2E smoke test (requires adb + an Android AVD)
+node web/test-android-emulator.mjs
 ```
