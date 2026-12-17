@@ -1,4 +1,16 @@
-# nibbler-web
+<div align="center">
+  <a href="https://aacero.github.io/blog/">
+    <img src="docs/media/la-owl.png" alt="The Lapsed Academic's Workbench" width="200">
+  </a>
+
+  <h1>nibbler-web</h1>
+
+  <p>Browser &amp; mobile/tablet web bridge for <a href="https://github.com/rooklift/nibbler">Nibbler</a> with built-in <strong>Chessnut</strong> e-board support</p>
+
+  <p>
+    <a href="https://aacero.github.io/blog/"><img src="https://img.shields.io/badge/Blog-The%20Lapsed%20Academic's%20Workbench-58a6ff" alt="Blog"></a>
+  </p>
+</div>
 
 > **Browser & mobile/tablet web bridge for [Nibbler](https://github.com/rooklift/nibbler)** — run Nibbler in any desktop or mobile browser (locally or over Tailscale Serve) with zero npm dependencies, zero modifications to upstream `files/src/`, responsive **Board + Tabs / Stacked** layouts, touch-friendly scaling, orphaned/idle UCI engine reaping, and built-in **Chessnut Pro / Air / Go (USB/BLE) & Chessnut Evo (`wss://`)** e-board support.
 >
